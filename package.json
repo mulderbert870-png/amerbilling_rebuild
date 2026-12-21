@@ -1,0 +1,18 @@
+{
+  "name": "matrix",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "setup": "npm --prefix server install && npm run db:start && npm run db:migrate && npm run db:seed",
+    "dev": "npm run db:start && npm --prefix server run dev",
+    "test": "npm run db:start && npm --prefix server test",
+    "check": "npm --prefix server run typecheck && npm test",
+    "db:start": "node scripts/local-db.mjs start",
+    "db:stop": "node scripts/local-db.mjs stop",
+    "db:status": "node scripts/local-db.mjs status",
+    "db:migrate": "npm --prefix server run db:migrate",
+    "db:baseline": "npm --prefix server run db:baseline",
+    "db:seed": "npm --prefix server run db:seed"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "matrix-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "db:migrate": "tsx src/cli/migrate.ts up",
+    "db:status": "tsx src/cli/migrate.ts status",
+    "db:baseline": "tsx src/cli/migrate.ts baseline",
+    "db:seed": "tsx scripts/seed.ts"
+  },
+  "dependencies": {
+    "@fastify/helmet": "^13.2.1",
+    "bcryptjs": "^3.0.3",
+    "fastify": "^5.12.10",
+    "fastify-plugin": "^6.0.1",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "pino-pretty": "^13.2.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
