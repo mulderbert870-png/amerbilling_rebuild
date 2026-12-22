@@ -1,21 +1,31 @@
 import helmet from '@fastify/helmet'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import type { Config } from './config.js'
+import { createMailer, type Mailer } from './email/mailer.js'
 import { dbPlugin } from './plugins/db.js'
+import { authRoutes } from './routes/auth.js'
 import { healthRoutes } from './routes/health.js'
 
+export type AppOptions = {
+  /** Replaces email sending, so tests can read the codes. */
+  mailer?: Mailer
+  /** Replaces the clock for lockouts, codes and tokens, so tests can move time forward. */
+  now?: () => number
+}
+
 /** Builds the server without listening, so tests can use it directly. */
-export async function buildApp(config: Config): Promise<FastifyInstance> {
+export async function buildApp(config: Config, options: AppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
       level: config.LOG_LEVEL,
-      // Request bodies are never logged: they can contain patient data. Query strings can too.
+      // Request bodies are never logged: they can contain patient data and passwords. Query strings can too.
       serializers: {
         req: (req) => ({ method: req.method, path: req.url.split('?')[0], id: req.id }),
       },
       ...(config.NODE_ENV === 'development' && { transport: { target: 'pino-pretty' } }),
     },
     bodyLimit: 1024 * 1024,
+    trustProxy: config.TRUST_PROXY,
   })
 
   app.setErrorHandler<FastifyError>((err, request, reply) => {
@@ -30,5 +40,10 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   await app.register(helmet)
   await app.register(dbPlugin, { connectionString: config.DATABASE_URL })
   await app.register(healthRoutes)
+  await app.register(authRoutes, {
+    secret: config.JWT_SECRET,
+    mailer: options.mailer ?? createMailer(config, app.log),
+    ...(options.now && { now: options.now }),
+  })
   return app
 }

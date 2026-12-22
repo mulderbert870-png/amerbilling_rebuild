@@ -7,18 +7,39 @@ Medical billing app: a rebuilt server for the existing Matrix screens and databa
 | `server/` | API: Node.js 22, Fastify, TypeScript |
 | `db/` | Database migrations and reference data |
 | `scripts/` | Local PostgreSQL helper |
-| `client/` | The Matrix screens (added in phase 2.5) |
+| `client/` | The Matrix screens, copied from the current app and connected step by step |
 
 ## Start
 
 You need Node.js 22 and PostgreSQL installed (tested with PostgreSQL 17).
 
 ```bash
-npm run setup   # first time: packages, local database, tables, made-up data
-npm run dev     # server on http://localhost:4001
+npm run setup        # first time: packages, local database, tables, made-up data
+npm run dev          # server on http://localhost:4001
+npm run dev:client   # in a second terminal: screens on http://localhost:5173
 ```
 
-Check it at <http://localhost:4001/health/ready>.
+Check the server at <http://localhost:4001/health/ready>. Then sign in at <http://localhost:5173/login>
+with a test login that `npm run db:seed` prints, for example `billing@matrix.test` / `matrix-local-only`.
+
+## Sign-in
+
+1. Email and password.
+2. A 6-digit code sent by email, valid for 10 minutes. Locally nothing is sent: the email, code
+   included, appears in the `npm run dev` terminal.
+3. Only if the password doesn't meet the rules (12+ characters, not common, not the person's
+   name or email): a new password, then the person is signed in.
+
+5 wrong passwords or codes lock that email for 15 minutes, and 20 failures from one address block
+the address. Lockouts and pending codes are kept in the server's memory, so the database is not
+changed; restarting the server clears them. Changing a password signs the person out everywhere
+else, in the current app too.
+
+Sessions use the existing `server_refresh_tokens` table. Sessions from the current app are not
+accepted here, so it can't be used to skip the code.
+
+For the server, set `EMAIL_MODE=smtp` and the `SMTP_*` settings in `server/.env` (see
+`server/.env.example`), a new `JWT_SECRET`, and `TRUST_PROXY=true` behind nginx.
 
 `npm run setup` creates a separate PostgreSQL instance in `.local/`, on port 5433. It doesn't touch
 a PostgreSQL server you already run. To use your own server, create `server/.env` from
@@ -28,7 +49,8 @@ a PostgreSQL server you already run. To use your own server, create `server/.env
 
 | Command | What it does |
 | --- | --- |
-| `npm run check` | Type check and all tests |
+| `npm run check` | Type check server and screens, and run all tests |
+| `npm run build:client` | Build the screens for the server, into `client/dist` |
 | `npm run db:start` / `db:stop` | Start or stop the local database |
 | `npm run db:migrate` | Apply new migrations |
 | `npm run db:seed` | **Wipe** the local database and load the made-up data again |

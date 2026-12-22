@@ -66,6 +66,19 @@ function writeEnv(password) {
   writeFileSync(envFile, text, { mode: 0o600 })
 }
 
+/** Gives server/.env a random JWT_SECRET if it has none, including files made before sign-in existed. */
+function ensureJwtSecret() {
+  if (!existsSync(envFile)) return
+  const text = readFileSync(envFile, 'utf8')
+  if (/^JWT_SECRET=.{32,}$/m.test(text)) return
+  const line = `JWT_SECRET=${randomBytes(32).toString('hex')}`
+  const next = /^JWT_SECRET=.*$/m.test(text)
+    ? text.replace(/^JWT_SECRET=.*$/m, line)
+    : `${text.replace(/\n?$/, '\n')}\n# Signs sign-in tokens. Random, made by npm run db:start.\n${line}\n`
+  writeFileSync(envFile, next, { mode: 0o600 })
+  console.log('Added a random JWT_SECRET to server/.env')
+}
+
 function create() {
   if (existsSync(envFile)) {
     throw new Error('server/.env already exists but the local database does not. Move server/.env away and retry.')
@@ -96,6 +109,7 @@ try {
   if (command === 'start') {
     if (!existsSync(join(dataDir, 'PG_VERSION'))) create()
     else if (!isRunning()) startServer()
+    ensureJwtSecret()
     console.log(`Local PostgreSQL is running on localhost:${port}`)
   } else if (command === 'stop') {
     if (isRunning()) run('pg_ctl', ['stop', '-w', '-m', 'fast', '-D', dataDir])

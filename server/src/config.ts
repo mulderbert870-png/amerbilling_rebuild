@@ -2,13 +2,41 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 
-const schema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  HOST: z.string().default('127.0.0.1'),
-  PORT: z.coerce.number().int().min(0).max(65535).default(4001),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  DATABASE_URL: z.string().min(1),
-})
+const flag = z
+  .union([z.boolean(), z.string()])
+  .optional()
+  .transform((v) => v === true || ['true', '1', 'yes'].includes(String(v ?? '').toLowerCase()))
+
+const schema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    HOST: z.string().default('127.0.0.1'),
+    PORT: z.coerce.number().int().min(0).max(65535).default(4001),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+    DATABASE_URL: z.string().min(1),
+    /** Signs sign-in tokens. Must differ from the current app's secret, so its tokens are not accepted here. */
+    JWT_SECRET: z.string().min(32),
+    /** Set when a proxy such as nginx sits in front, so lockouts see the visitor's address, not the proxy's. */
+    TRUST_PROXY: flag,
+    /** "console" prints emails, sign-in codes included, to the server log. Development only. */
+    EMAIL_MODE: z.enum(['console', 'smtp']).default('console'),
+    EMAIL_FROM: z.string().optional(),
+    SMTP_HOST: z.string().optional(),
+    SMTP_PORT: z.coerce.number().int().positive().default(465),
+    SMTP_SECURE: flag,
+    SMTP_USER: z.string().optional(),
+    SMTP_PASSWORD: z.string().optional(),
+  })
+  .superRefine((c, ctx) => {
+    if (c.EMAIL_MODE === 'console' && c.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['EMAIL_MODE'], message: 'must be "smtp" in production' })
+    }
+    if (c.EMAIL_MODE === 'smtp') {
+      for (const key of ['EMAIL_FROM', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD'] as const) {
+        if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'is required when EMAIL_MODE is "smtp"' })
+      }
+    }
+  })
 
 export type Config = z.infer<typeof schema>
 
