@@ -3,13 +3,14 @@ import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import type { Config } from './config.js'
 import { createMailer, type Mailer } from './email/mailer.js'
 import { dbPlugin } from './plugins/db.js'
+import { accountRoutes } from './routes/accounts.js'
 import { authRoutes } from './routes/auth.js'
 import { healthRoutes } from './routes/health.js'
 
 export type AppOptions = {
   /** Replaces email sending, so tests can read the codes. */
   mailer?: Mailer
-  /** Replaces the clock for lockouts, codes and tokens, so tests can move time forward. */
+  /** Replaces the clock for lockouts, codes, tokens and invite links, so tests can move time forward. */
   now?: () => number
 }
 
@@ -40,10 +41,9 @@ export async function buildApp(config: Config, options: AppOptions = {}): Promis
   await app.register(helmet)
   await app.register(dbPlugin, { connectionString: config.DATABASE_URL })
   await app.register(healthRoutes)
-  await app.register(authRoutes, {
-    secret: config.JWT_SECRET,
-    mailer: options.mailer ?? createMailer(config, app.log),
-    ...(options.now && { now: options.now }),
-  })
+  const mailer = options.mailer ?? createMailer(config, app.log)
+  const clock = options.now && { now: options.now }
+  await app.register(authRoutes, { secret: config.JWT_SECRET, mailer, ...clock })
+  await app.register(accountRoutes, { mailer, appOrigin: config.APP_ORIGIN, ...clock })
   return app
 }

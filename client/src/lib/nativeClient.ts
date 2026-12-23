@@ -18,6 +18,28 @@ export type SignInStep =
   | { step: 'change_password'; challengeId: string; reason: string }
   | { step: 'done'; session: AppSession }
 
+/** What a super admin enters to add a user. The person chooses their own password from an emailed link. */
+export type NewAccount = {
+  email: string
+  full_name?: string | null
+  role: string
+  hourly_pay?: number | null
+  highlight_color?: string
+  /** Only for providers. */
+  provider?: {
+    level: 1 | 2
+    provider_cut_percent: number
+    invoice_rate: number | null
+    npi?: string | null
+    show_visit_type_column?: boolean
+  }
+}
+
+/** Who an emailed link to choose a password is for. */
+export type InviteInfo = { email: string; fullName: string | null; hasPassword: boolean }
+
+type Result<T> = Promise<{ data: T | null; error: ApiError | null }>
+
 export type AppUser = {
   id: string
   email?: string
@@ -614,17 +636,22 @@ export class NativeClient {
     verifyPassword: (password: string) => Promise<{ error: ApiError | null }>
     /** The signed-in person's own profile. */
     getProfile: () => Promise<{ data: Record<string, any> | null; error: ApiError | null }>
-    signUp: (creds: {
-      email: string
-      password: string
-      options?: { data?: Record<string, unknown> }
-    }) => Promise<{ data: { user: AppUser | null }; error: ApiError | null }>
-    adminCreateUser: (params: {
-      email: string
-      password: string
-      full_name?: string
-      role?: string
-    }) => Promise<{ data: { user: AppUser | null }; error: ApiError | null }>
+    /** Who an emailed link is for. Does not use the link up. */
+    checkInvite: (token: string) => Result<InviteInfo>
+    /** Sets the password from an emailed link and signs in. The link then stops working. */
+    acceptInvite: (params: { token: string; newPassword: string }) => Result<AppSession>
+    /** Super admin only. */
+    admin: {
+      /** Adds a user and emails them a link to choose a password. */
+      createUser: (account: NewAccount) => Result<{ user: AppUser; inviteSent: boolean }>
+      /** Emails a new link: for someone who never chose a password, or as a password reset. */
+      sendInvite: (userId: string) => Result<true>
+      setPassword: (userId: string, newPassword: string) => Result<true>
+      /** Archive or restore. `password` is the super admin's own, checked by the server. */
+      setActive: (params: { userId: string; active: boolean; password: string }) => Result<true>
+      /** Permanent delete. `password` is the super admin's own, checked by the server. */
+      deleteUser: (params: { userId: string; password: string }) => Result<true>
+    }
     signOut: () => Promise<{ error: ApiError | null }>
     onAuthStateChange: (cb: AuthListener) => { data: { subscription: { unsubscribe: () => void } } }
     refreshSession: () => Promise<{ data: { session: AppSession | null }; error: ApiError | null }>
@@ -686,6 +713,13 @@ export class NativeClient {
       emit('SIGNED_IN', session)
       return session
     }
+    /** A signed-in request, refreshing the access token first if it is about to expire. */
+    const adminPost = async (path: string, body: unknown): Promise<{ res: Response; json: any }> => {
+      await this.refreshAccessTokenIfStale()
+      return postJson(path, body, this.getAccessToken())
+    }
+    const done = ({ res, json }: { res: Response; json: any }, fallback: string) =>
+      res.ok ? { data: true as const, error: null } : { data: null, error: toApiError(res, json, fallback) }
     const toSignInStep = (json: any): SignInStep => {
       if (json?.session?.access_token) return { step: 'done', session: acceptSession(json.session) }
       if (json?.step === 'change_password') {
@@ -743,52 +777,29 @@ export class NativeClient {
         if (!res.ok) return { data: null, error: toApiError(res, json, 'Could not load your profile.') }
         return { data: json, error: null }
       },
-      signUp: async ({ email, password, options }) => {
-        const base = apiBase()
-        const res = await fetch(`${base}/api/auth/signup`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email,
-            password,
-            full_name: String(options?.data?.full_name ?? ''),
-            role: String(options?.data?.role ?? 'provider'),
-          }),
-        })
-        const json = (await res.json().catch(() => ({}))) as { user?: AppUser; error?: string }
-        if (!res.ok) {
-          return { data: { user: null }, error: { message: json.error ?? 'Sign up failed' } }
-        }
-        const u = json.user
-        return {
-          data: {
-            user: u
-              ? { id: u.id, email: u.email, user_metadata: (u as AppUser).user_metadata ?? (u as { user_metadata?: AppUser['user_metadata'] }).user_metadata }
-              : null,
-          },
-          error: null,
-        }
+      checkInvite: async (token) => {
+        const { res, json } = await postJson('/api/auth/invite/check', { token })
+        if (!res.ok) return { data: null, error: toApiError(res, json, 'This link could not be checked.') }
+        return { data: { email: json.email, fullName: json.full_name ?? null, hasPassword: Boolean(json.has_password) }, error: null }
       },
-      adminCreateUser: async (params) => {
-        const token = this.getAccessToken()
-        if (!token) return { data: { user: null }, error: { message: 'Not authenticated' } }
-        const base = apiBase()
-        const res = await fetch(`${base}/api/auth/admin-create-user`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify(params),
-        })
-        const json = (await res.json().catch(() => ({}))) as { user?: AppUser; error?: string }
-        if (!res.ok) {
-          return { data: { user: null }, error: { message: json.error ?? 'Failed to create user' } }
+      acceptInvite: async ({ token, newPassword }) => {
+        const { res, json } = await postJson('/api/auth/invite/accept', { token, new_password: newPassword })
+        if (!res.ok || !json?.session?.access_token) {
+          return { data: null, error: toApiError(res, json, 'Could not save the password.') }
         }
-        const u = json.user
-        return {
-          data: {
-            user: u ? { id: u.id, email: u.email, user_metadata: (u as AppUser).user_metadata } : null,
-          },
-          error: null,
-        }
+        return { data: acceptSession(json.session), error: null }
+      },
+      admin: {
+        createUser: async (account) => {
+          const { res, json } = await adminPost('/api/auth/admin-create-user', account)
+          if (!res.ok) return { data: null, error: toApiError(res, json, 'Failed to create user.') }
+          return { data: { user: json.user as AppUser, inviteSent: json.invite_sent === true }, error: null }
+        },
+        sendInvite: async (userId) => done(await adminPost('/api/auth/admin-send-invite', { userId }), 'Could not send the link.'),
+        setPassword: async (userId, newPassword) =>
+          done(await adminPost('/api/auth/admin-update-password', { userId, newPassword }), 'Failed to update password.'),
+        setActive: async (params) => done(await adminPost('/api/auth/admin-set-active', params), 'Failed to update the user.'),
+        deleteUser: async (params) => done(await adminPost('/api/super-admin/delete-user', params), 'Failed to delete user.'),
       },
       signOut: async () => {
         const s = readPersistedSession(this.storageKey)

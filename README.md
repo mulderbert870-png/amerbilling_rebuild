@@ -38,8 +38,22 @@ else, in the current app too.
 Sessions use the existing `server_refresh_tokens` table. Sessions from the current app are not
 accepted here, so it can't be used to skip the code.
 
+## Accounts
+
+There is no public sign-up. Only a super admin adds users, in Settings → User Management. The
+new person gets an email with a link to choose their own password; nobody else ever knows it.
+The link works once and expires after 3 days. The envelope button next to a user sends a new
+link, which also works as a password reset; earlier links stop working.
+
+Links are kept in the existing `invite_tokens` table, as a hash only, so the database is not
+changed and a copy of it can't be used to open a link. Archiving or deleting a user asks for the
+super admin's own password, and the server checks it.
+
+## Server settings
+
 For the server, set `EMAIL_MODE=smtp` and the `SMTP_*` settings in `server/.env` (see
-`server/.env.example`), a new `JWT_SECRET`, and `TRUST_PROXY=true` behind nginx.
+`server/.env.example`), a new `JWT_SECRET`, `APP_ORIGIN` (the address people open, which invite
+links point to), and `TRUST_PROXY=true` behind nginx.
 
 `npm run setup` creates a separate PostgreSQL instance in `.local/`, on port 5433. It doesn't touch
 a PostgreSQL server you already run. To use your own server, create `server/.env` from

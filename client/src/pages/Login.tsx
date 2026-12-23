@@ -1,23 +1,22 @@
 import { useState, useEffect } from 'react'
-import { useNavigate, Link, useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import AuthShell, {
+  AuthMessages,
+  AuthSubmitButton,
+  authInputClass as inputClass,
+  authLabelClass as labelClass,
+  authLinkButtonClass as linkButtonClass,
+} from '@/components/AuthShell'
 import type { ApiError, SignInStep } from '@/lib/nativeClient'
 import { PASSWORD_RULES } from '@/lib/passwordRules'
-import { ArrowLeft, Mail, Lock, LogIn, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react'
+import { Mail, Lock, LogIn, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react'
 
 /** Sign-in is: email and password → 6-digit code sent by email → a new password, only if the old one no longer meets the rules. */
 type Stage =
   | { kind: 'password' }
   | { kind: 'code'; challengeId: string; emailHint: string }
   | { kind: 'change_password'; challengeId: string; reason: string }
-
-const inputClass =
-  'appearance-none relative block w-full px-4 py-3 pl-10 border border-white/20 bg-white/10 backdrop-blur-sm placeholder-white/50 text-white rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 sm:text-sm transition-all'
-const labelClass = 'block text-sm font-medium text-white/90 mb-2 flex items-center gap-2'
-const submitClass =
-  'group relative w-full flex justify-center items-center gap-2 py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-gradient-to-r from-primary-600 to-primary-700 hover:from-primary-700 hover:to-primary-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg transform hover:-translate-y-0.5 transition-all duration-200'
-const linkButtonClass =
-  'font-medium text-primary-400 hover:text-primary-300 transition-colors disabled:text-white/40 disabled:cursor-not-allowed'
 
 export default function Login() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -47,37 +46,19 @@ export default function Login() {
     }
   }, [])
 
-  // Pre-fill email and password when user opens the invite link (?email=...&invite=token)
+  // Links in invite emails from the old system carried a temporary password. Those no longer work.
   useEffect(() => {
-    const inviteToken = searchParams.get('invite')
+    if (!searchParams.has('invite')) return
     const emailParam = searchParams.get('email')
-    if (!inviteToken || !emailParam) return
-    let cancelled = false
-    ;(async () => {
-      try {
-        const res = await fetch(`/api/get-invite-credentials?token=${encodeURIComponent(inviteToken)}`)
-        if (cancelled) return
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}))
-          setError(data.error || 'Invalid or expired sign-in link.')
-          setSearchParams((p) => {
-            p.delete('invite')
-            return p
-          })
-          return
-        }
-        const data = await res.json()
-        setEmail(data.email || '')
-        setPassword(data.password || '')
-        setSearchParams((p) => {
-          p.delete('invite')
-          return p
-        })
-      } catch {
-        if (!cancelled) setError('Could not load sign-in details.')
-      }
-    })()
-    return () => { cancelled = true }
+    if (emailParam) setEmail(emailParam)
+    setError('This sign-in link no longer works. Ask your administrator to send you a new one.')
+    setSearchParams(
+      (p) => {
+        p.delete('invite')
+        return p
+      },
+      { replace: true },
+    )
   }, [searchParams, setSearchParams])
 
   // Counts down to when another code may be sent.
@@ -183,275 +164,192 @@ export default function Login() {
   )
 
   const submitButton = (idle: React.ReactNode, busy: string) => (
-    <button type="submit" disabled={loading} className={submitClass}>
-      {loading ? (
-        <>
-          <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-          <span>{busy}</span>
-        </>
-      ) : (
-        idle
-      )}
-    </button>
+    <AuthSubmitButton loading={loading} busy={busy}>
+      {idle}
+    </AuthSubmitButton>
   )
 
-  const messages = (
-    <>
-      {error && (
-        <div role="alert" className="rounded-md bg-red-900/50 border border-red-500/50 p-4 backdrop-blur-sm">
-          <div className="text-sm text-red-200">{error}</div>
-        </div>
-      )}
-      {notice && !error && (
-        <div role="status" className="rounded-md bg-primary-900/40 border border-primary-400/40 p-4 backdrop-blur-sm">
-          <div className="text-sm text-white/90">{notice}</div>
-        </div>
-      )}
-    </>
-  )
+  const messages = <AuthMessages error={error} notice={notice} />
 
   return (
-    <div
-      className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative"
-      style={{
-        backgroundSize: 'cover',
-        backgroundPosition: 'center',
-        backgroundAttachment: 'fixed',
-      }}
-    >
-      {/* Dark overlay for better text readability */}
-      <div className="absolute inset-0 bg-gradient-to-br from-slate-900/90 via-blue-900/85 to-slate-900/90"></div>
-
-      {/* Animated background elements */}
-      <div className="absolute inset-0 overflow-hidden">
-        <div className="absolute -top-40 -right-40 w-80 h-80 bg-primary-500 rounded-full mix-blend-multiply filter blur-xl opacity-20 animate-blob"></div>
-        <div className="absolute -bottom-40 -left-40 w-80 h-80 bg-purple-500 rounded-full mix-blend-multiply filter blur-xl opacity-20 animate-blob animation-delay-2000"></div>
-        <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-80 h-80 bg-pink-500 rounded-full mix-blend-multiply filter blur-xl opacity-20 animate-blob animation-delay-4000"></div>
-      </div>
-
-      <div className="relative z-10 max-w-xl w-full space-y-8">
-
-        <div className="bg-white/10 backdrop-blur-md rounded-2xl p-8 border border-white/20 shadow-2xl">
-          <div className="text-center mb-8 relative">
-            <Link
-              to="/"
-              className="absolute -top-6 -left-6 inline-flex items-center gap-2 text-white/70 hover:text-white transition-colors mb-4"
-            >
-              <ArrowLeft size={20} />
-              <span>Back to Home</span>
-            </Link>
-
-            <img
-              src="/Matrix%20logo.png"
-              alt="AMBC Logo"
-              width={240}
-              height={240}
-              className="mx-auto mb-0 max-h-80 w-auto object-cover"
-            />
+    <AuthShell>
+      {stage.kind === 'password' && (
+        <form className="space-y-6" onSubmit={handlePasswordSubmit}>
+          {messages}
+          <div className="space-y-4 -mt-[3rem]">
+            <div>
+              <label htmlFor="email-address" className={labelClass}>
+                <Mail size={16} />
+                Email address
+              </label>
+              <input
+                id="email-address"
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                className={inputClass}
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="password" className={labelClass}>
+                <Lock size={16} />
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  className={`${inputClass} pr-11`}
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                {passwordToggle}
+              </div>
+            </div>
           </div>
 
-          {stage.kind === 'password' && (
-            <form className="space-y-6" onSubmit={handlePasswordSubmit}>
-              {messages}
-              <div className="space-y-4 -mt-[3rem]">
-                <div>
-                  <label htmlFor="email-address" className={labelClass}>
-                    <Mail size={16} />
-                    Email address
-                  </label>
-                  <input
-                    id="email-address"
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    className={inputClass}
-                    placeholder="you@example.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="password" className={labelClass}>
-                    <Lock size={16} />
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="password"
-                      name="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      required
-                      className={`${inputClass} pr-11`}
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                    {passwordToggle}
-                  </div>
-                </div>
-              </div>
+          <div className="space-y-4">
+            {submitButton(
+              <>
+                <LogIn size={18} />
+                <span>Sign in</span>
+              </>,
+              'Signing in...',
+            )}
+            <div className="text-center">
+              <p className="text-sm text-white/70">
+                Don't have an account?{' '}
+                <a href="mailto:office@amerbilling.com" className="font-medium text-primary-400 hover:text-primary-300 transition-colors">
+                  email office@amerbilling.com
+                </a>
+              </p>
+            </div>
+          </div>
+        </form>
+      )}
 
-              <div className="space-y-4">
-                {submitButton(
-                  <>
-                    <LogIn size={18} />
-                    <span>Sign in</span>
-                  </>,
-                  'Signing in...',
-                )}
-                <div className="text-center">
-                  <p className="text-sm text-white/70">
-                    Don't have an account?{' '}
-                    <Link to="/signup" className="font-medium text-primary-400 hover:text-primary-300 transition-colors">
-                      email office@amerbilling.com
-                    </Link>
-                  </p>
-                </div>
-              </div>
-            </form>
-          )}
+      {stage.kind === 'code' && (
+        <form className="space-y-6" onSubmit={handleCodeSubmit}>
+          {messages}
+          <div>
+            <label htmlFor="sign-in-code" className={labelClass}>
+              <ShieldCheck size={16} />
+              Sign-in code
+            </label>
+            <div className="relative">
+              <input
+                id="sign-in-code"
+                name="code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9 ]{6,7}"
+                maxLength={7}
+                required
+                autoFocus
+                className={`${inputClass} text-center text-lg tracking-[0.5em]`}
+                placeholder="000000"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/[^0-9 ]/g, ''))}
+              />
+            </div>
+            <p className="mt-2 text-xs text-white/60">Check your inbox, and your spam folder if it hasn't arrived.</p>
+          </div>
 
-          {stage.kind === 'code' && (
-            <form className="space-y-6" onSubmit={handleCodeSubmit}>
-              {messages}
-              <div>
-                <label htmlFor="sign-in-code" className={labelClass}>
-                  <ShieldCheck size={16} />
-                  Sign-in code
-                </label>
-                <div className="relative">
-                  <input
-                    id="sign-in-code"
-                    name="code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    pattern="[0-9 ]{6,7}"
-                    maxLength={7}
-                    required
-                    autoFocus
-                    className={`${inputClass} text-center text-lg tracking-[0.5em]`}
-                    placeholder="000000"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value.replace(/[^0-9 ]/g, ''))}
-                  />
-                </div>
-                <p className="mt-2 text-xs text-white/60">Check your inbox, and your spam folder if it hasn't arrived.</p>
-              </div>
+          <div className="space-y-4">
+            {submitButton(
+              <>
+                <ShieldCheck size={18} />
+                <span>Verify and sign in</span>
+              </>,
+              'Checking...',
+            )}
+            <div className="flex justify-between text-sm text-white/70">
+              <button type="button" className={linkButtonClass} onClick={() => backToPassword()} disabled={loading}>
+                Use a different account
+              </button>
+              <button type="button" className={linkButtonClass} onClick={handleResend} disabled={loading || resendIn > 0}>
+                {resendIn > 0 ? `Send a new code in ${resendIn}s` : 'Send a new code'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
-              <div className="space-y-4">
-                {submitButton(
-                  <>
-                    <ShieldCheck size={18} />
-                    <span>Verify and sign in</span>
-                  </>,
-                  'Checking...',
-                )}
-                <div className="flex justify-between text-sm text-white/70">
-                  <button type="button" className={linkButtonClass} onClick={() => backToPassword()} disabled={loading}>
-                    Use a different account
-                  </button>
-                  <button type="button" className={linkButtonClass} onClick={handleResend} disabled={loading || resendIn > 0}>
-                    {resendIn > 0 ? `Send a new code in ${resendIn}s` : 'Send a new code'}
-                  </button>
-                </div>
+      {stage.kind === 'change_password' && (
+        <form className="space-y-6" onSubmit={handleNewPasswordSubmit}>
+          {messages}
+          <div className="rounded-md bg-amber-900/40 border border-amber-400/40 p-4 text-sm text-white/90 space-y-2">
+            <p className="font-medium">Please choose a new password to continue.</p>
+            <p>Your current password doesn't meet the new security rules: {stage.reason}</p>
+            <ul className="list-disc pl-5 text-white/80">
+              {PASSWORD_RULES.map((rule) => (
+                <li key={rule}>{rule}</li>
+              ))}
+            </ul>
+          </div>
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="new-password" className={labelClass}>
+                <KeyRound size={16} />
+                New password
+              </label>
+              <div className="relative">
+                <input
+                  id="new-password"
+                  name="new-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  autoFocus
+                  className={`${inputClass} pr-11`}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+                {passwordToggle}
               </div>
-            </form>
-          )}
-
-          {stage.kind === 'change_password' && (
-            <form className="space-y-6" onSubmit={handleNewPasswordSubmit}>
-              {messages}
-              <div className="rounded-md bg-amber-900/40 border border-amber-400/40 p-4 text-sm text-white/90 space-y-2">
-                <p className="font-medium">Please choose a new password to continue.</p>
-                <p>Your current password doesn't meet the new security rules: {stage.reason}</p>
-                <ul className="list-disc pl-5 text-white/80">
-                  {PASSWORD_RULES.map((rule) => (
-                    <li key={rule}>{rule}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="space-y-4">
-                <div>
-                  <label htmlFor="new-password" className={labelClass}>
-                    <KeyRound size={16} />
-                    New password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="new-password"
-                      name="new-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      autoFocus
-                      className={`${inputClass} pr-11`}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                    />
-                    {passwordToggle}
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="confirm-password" className={labelClass}>
-                    <KeyRound size={16} />
-                    Confirm new password
-                  </label>
-                  <input
-                    id="confirm-password"
-                    name="confirm-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    className={inputClass}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="space-y-4">
-                {submitButton(
-                  <>
-                    <LogIn size={18} />
-                    <span>Save password and sign in</span>
-                  </>,
-                  'Saving...',
-                )}
-                <div className="text-center text-sm">
-                  <button type="button" className={linkButtonClass} onClick={() => backToPassword()} disabled={loading}>
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            </form>
-          )}
-        </div>
-      </div>
-
-      <style>{`
-        @keyframes blob {
-          0%, 100% {
-            transform: translate(0, 0) scale(1);
-          }
-          33% {
-            transform: translate(30px, -50px) scale(1.1);
-          }
-          66% {
-            transform: translate(-20px, 20px) scale(0.9);
-          }
-        }
-        .animate-blob {
-          animation: blob 7s infinite;
-        }
-        .animation-delay-2000 {
-          animation-delay: 2s;
-        }
-        .animation-delay-4000 {
-          animation-delay: 4s;
-        }
-      `}</style>
-    </div>
+            </div>
+            <div>
+              <label htmlFor="confirm-password" className={labelClass}>
+                <KeyRound size={16} />
+                Confirm new password
+              </label>
+              <input
+                id="confirm-password"
+                name="confirm-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                required
+                className={inputClass}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="space-y-4">
+            {submitButton(
+              <>
+                <LogIn size={18} />
+                <span>Save password and sign in</span>
+              </>,
+              'Saving...',
+            )}
+            <div className="text-center text-sm">
+              <button type="button" className={linkButtonClass} onClick={() => backToPassword()} disabled={loading}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </AuthShell>
   )
 }

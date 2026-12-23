@@ -26,6 +26,18 @@ const schema = z
     SMTP_SECURE: flag,
     SMTP_USER: z.string().optional(),
     SMTP_PASSWORD: z.string().optional(),
+    /**
+     * Where people open the app, e.g. https://matrix.example.com. Invite links point here. Taken
+     * from settings, never from the browser, so a link cannot be pointed at another site.
+     */
+    APP_ORIGIN: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      z
+        .string()
+        .url()
+        .refine((u) => /^https?:\/\//.test(u), 'must start with http:// or https://')
+        .optional(),
+    ),
   })
   .superRefine((c, ctx) => {
     if (c.EMAIL_MODE === 'console' && c.NODE_ENV === 'production') {
@@ -36,7 +48,11 @@ const schema = z
         if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'is required when EMAIL_MODE is "smtp"' })
       }
     }
+    if (c.NODE_ENV === 'production' && !c.APP_ORIGIN) {
+      ctx.addIssue({ code: 'custom', path: ['APP_ORIGIN'], message: 'must be set to the address of the app in production' })
+    }
   })
+  .transform((c) => ({ ...c, APP_ORIGIN: (c.APP_ORIGIN ?? 'http://localhost:5173').replace(/\/+$/, '') }))
 
 export type Config = z.infer<typeof schema>
 

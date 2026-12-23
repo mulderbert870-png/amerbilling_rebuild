@@ -53,14 +53,15 @@ describe('server', () => {
 
 describe('test data', () => {
   it('has a login for every role', async () => {
-    const { rows } = await app.db.query<{ role: string }>('SELECT DISTINCT role FROM users')
+    // Only the seeded accounts: other test files add their own while this runs.
+    const { rows } = await app.db.query<{ role: string }>(`SELECT DISTINCT role FROM users WHERE email LIKE '%@matrix.test'`)
     expect(rows.map((r) => r.role).sort()).toEqual([...new Set(seedUsers.map((u) => u.role))].sort())
     expect(rows).toHaveLength(8)
   })
 
   it('has clinics, providers, patients and sheets', async () => {
     expect(await count('clinics')).toBe(3)
-    expect(await count('providers')).toBe(5)
+    expect(await count(`providers WHERE email LIKE '%@matrix.test'`)).toBe(5)
     expect(await count('patients')).toBe(120)
     expect(await count('provider_sheets')).toBe(12)
   })

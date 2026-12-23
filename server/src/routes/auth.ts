@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import fp from 'fastify-plugin'
+import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { AttemptTracker } from '../auth/attempts.js'
 import { ChallengeStore, CODE_TTL_MS, MAX_CODE_TRIES, RESEND_AFTER_MS, type Challenge } from '../auth/challenges.js'
@@ -9,9 +10,32 @@ import type { Mailer } from '../email/mailer.js'
 
 export type AuthedUser = SessionUser & { sessionId: string; expiresAt: number }
 
+export type UserRow = {
+  id: string
+  email: string
+  full_name: string | null
+  role: string
+  password: string | null
+  active: boolean
+}
+
+/** Sign-in pieces the account routes reuse, so passwords and sessions are handled one way only. */
+export type AuthKit = {
+  findUser: (where: 'email' | 'id', value: string) => Promise<UserRow | undefined>
+  /** Checks the signed-in person's own password, with the sign-in lockout. Replies itself on failure. */
+  confirmPassword: (request: FastifyRequest, reply: FastifyReply, password: string, wrongMessage: string) => Promise<boolean>
+  /** Why a new password is refused, or null. */
+  newPasswordProblem: (password: string, user: UserRow) => Promise<string | null>
+  /** Saves a password and ends every session of that person except `keep`, in the current app too. */
+  writePassword: (client: PoolClient, userId: string, password: string, keep: string | null) => Promise<void>
+  /** Starts a session and returns the reply body the frontend reads. */
+  startSession: (request: FastifyRequest, userId: string, client?: PoolClient) => Promise<ReturnType<typeof sessionBody>>
+}
+
 declare module 'fastify' {
   interface FastifyInstance {
     sessions: Sessions
+    authKit: AuthKit
     /** Use as a preHandler: replies 401 unless a valid, active session sent the request. */
     requireUser: (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>
   }
@@ -36,8 +60,6 @@ const VerifyPasswordBody = z.object({ password: Password })
 const RESTART = { error: 'This sign-in has expired. Please sign in again.', code: 'restart' }
 const DEACTIVATED = 'Your account has been deactivated. Please contact your administrator.'
 
-type UserRow = { id: string; email: string; full_name: string | null; password: string | null; active: boolean }
-
 export const authRoutes = fp<AuthOptions>(
   async (app: FastifyInstance, { secret, mailer, now = Date.now }) => {
     const sessions = new Sessions(app.db, secret, now)
@@ -54,7 +76,7 @@ export const authRoutes = fp<AuthOptions>(
     const findUser = async (where: 'email' | 'id', value: string) =>
       (
         await app.db.query<UserRow>(
-          `SELECT id, email, full_name, password, active FROM users
+          `SELECT id, email, full_name, role, password, active FROM users
            WHERE ${where === 'email' ? 'lower(trim(email))' : 'id'} = $1 ORDER BY created_at LIMIT 1`,
           [value],
         )
@@ -192,13 +214,18 @@ export const authRoutes = fp<AuthOptions>(
       const user = await findUser('id', challenge.userId)
       if (!user?.active) return reply.code(403).send({ error: DEACTIVATED })
       attempts.succeed(challenge.email)
-      const tokens = await sessions.start(user.id)
-      const { rows } = await app.db.query<SessionUser>(
-        'SELECT id, email, full_name, role, clinic_ids FROM users WHERE id = $1',
-        [user.id],
-      )
+      return startSession(request, user.id)
+    }
+
+    async function startSession(request: FastifyRequest, userId: string, client?: PoolClient) {
+      const db = client ?? app.db
+      const tokens = await sessions.start(userId, db)
+      const { rows } = await db.query<SessionUser>('SELECT id, email, full_name, role, clinic_ids FROM users WHERE id = $1', [
+        userId,
+      ])
+      const user = rows[0]!
       request.log.info({ event: 'signed_in', email: user.email, ip: request.ip }, 'signed in')
-      return sessionBody(rows[0]!, tokens)
+      return sessionBody(user, tokens)
     }
 
     async function newPasswordProblem(password: string, user: UserRow) {
@@ -208,22 +235,15 @@ export const authRoutes = fp<AuthOptions>(
       return null
     }
 
-    /** Saves the new password and ends every other session, in the current app too. */
-    async function setPassword(userId: string, password: string, keepSession: string | null) {
+    async function writePassword(client: PoolClient, userId: string, password: string, keep: string | null) {
       const hash = await hashPassword(password)
-      const client = await app.db.connect()
-      try {
-        await client.query('BEGIN')
-        await client.query('UPDATE users SET password = $1, updated_at = now() WHERE id = $2', [hash, userId])
-        await sessions.endAllFor(userId, keepSession, client)
-        await client.query('COMMIT')
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw err
-      } finally {
-        client.release()
-      }
+      await client.query('UPDATE users SET password = $1, updated_at = now() WHERE id = $2', [hash, userId])
+      await sessions.endAllFor(userId, keep, client)
     }
+
+    /** Saves the new password and ends every other session, in the current app too. */
+    const setPassword = (userId: string, password: string, keep: string | null) =>
+      app.transaction((client) => writePassword(client, userId, password, keep))
 
     app.post('/api/auth/refresh', async (request, reply) => {
       const result = await sessions.refresh((request.body as { refresh_token?: unknown } | undefined)?.refresh_token)
@@ -264,10 +284,10 @@ export const authRoutes = fp<AuthOptions>(
       const body = ChangePasswordBody.safeParse(request.body)
       if (!body.success) return reply.code(400).send({ error: 'Enter your current and new password.' })
       const me = request.user!
-      const user = await findUser('id', me.id)
-      if (!(await confirmPassword(request, reply, user, body.data.current_password, 'Your current password is not right.'))) {
+      if (!(await confirmPassword(request, reply, body.data.current_password, 'Your current password is not right.'))) {
         return reply
       }
+      const user = await findUser('id', me.id)
       const problem = await newPasswordProblem(body.data.new_password, user!)
       if (problem) return reply.code(400).send({ error: problem })
       await setPassword(me.id, body.data.new_password, me.sessionId)
@@ -279,8 +299,7 @@ export const authRoutes = fp<AuthOptions>(
     app.post('/api/auth/verify-password', { preHandler: app.requireUser }, async (request, reply) => {
       const body = VerifyPasswordBody.safeParse(request.body)
       if (!body.success) return reply.code(400).send({ error: 'Enter your password.' })
-      const user = await findUser('id', request.user!.id)
-      if (!(await confirmPassword(request, reply, user, body.data.password, 'Incorrect password.'))) return reply
+      if (!(await confirmPassword(request, reply, body.data.password, 'Incorrect password.'))) return reply
       return reply.code(204).send()
     })
 
@@ -288,11 +307,11 @@ export const authRoutes = fp<AuthOptions>(
     async function confirmPassword(
       request: FastifyRequest,
       reply: FastifyReply,
-      user: UserRow | undefined,
       password: string,
       wrongMessage: string,
     ): Promise<boolean> {
       const email = request.user!.email
+      const user = await findUser('id', request.user!.id)
       const wait = attempts.retryAfter(email, request.ip)
       if (wait) {
         await tooMany(reply, wait)
@@ -306,6 +325,8 @@ export const authRoutes = fp<AuthOptions>(
       }
       return true
     }
+
+    app.decorate('authKit', { findUser, confirmPassword, newPasswordProblem, writePassword, startSession } satisfies AuthKit)
 
     // Counts a provider's visit for the clinic dashboard, as the current app does.
     app.post('/api/auth/record-provider-login', { preHandler: app.requireUser }, async (request) => {
@@ -327,7 +348,7 @@ function bearer(request: FastifyRequest): string | undefined {
   return header?.startsWith('Bearer ') ? header.slice(7).trim() : undefined
 }
 
-const publicUser = (u: SessionUser) => ({
+export const publicUser = (u: SessionUser) => ({
   id: u.id,
   email: u.email,
   user_metadata: { role: u.role, full_name: u.full_name ?? '', clinic_ids: u.clinic_ids ?? [] },

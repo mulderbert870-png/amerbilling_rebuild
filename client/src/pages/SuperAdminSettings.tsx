@@ -3,11 +3,11 @@ import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { apiClient } from '@/lib/apiClient'
 import { useAuth } from '@/contexts/AuthContext'
 import { User, BillingCode, Clinic, ProviderSheet, AuditLog, Provider } from '@/types'
-import { Users, Palette, FileText, Plus, Edit, Trash2, X, Unlock, Building2, Download, Link2, Check, Key, MapPin, Eye, EyeOff, Archive, ArchiveRestore, Loader2 } from 'lucide-react'
+import { Users, Palette, FileText, Plus, Edit, Trash2, X, Unlock, Building2, Download, Link2, Check, Key, MapPin, Eye, EyeOff, Archive, ArchiveRestore, Loader2, Mail } from 'lucide-react'
 import { formatDateTime } from '@/lib/utils'
 import { fetchClinicAddressesByClinicIds } from '@/lib/clinicAddresses'
 import MonthCloseTab from '@/components/MonthCloseTab'
-import { getApiBase, getAuthToken } from '@/lib/invoiceApi'
+import { MIN_PASSWORD_LENGTH, PASSWORD_RULES } from '@/lib/passwordRules'
 
 /** Convert array of objects to CSV string (header row + data rows, values escaped). */
 function toCSV(rows: Record<string, unknown>[]): string {
@@ -330,7 +330,6 @@ export default function SuperAdminSettings() {
     userData: Partial<User>,
     providerLevel?: number,
     providerCutPercent?: number,
-    temporaryPassword?: string,
     showVisitTypeColumn?: boolean,
     /**
      * Per-provider billing rate to write to `providers.invoice_rate`. `undefined` means "don't
@@ -407,136 +406,44 @@ export default function SuperAdminSettings() {
         setShowUserForm(false)
         setEditingUser(null)
       } else {
-        // Add User: create auth user with a separate client so current session stays intact
+        // Add User: the server saves the account, provider details and pay in one step, then
+        // emails the person a link to choose their own password.
         const email = (userData.email || '').trim()
         if (!email) {
           alert('Email is required.')
           return
         }
-        if (!temporaryPassword || temporaryPassword.length < 6) {
-          alert('Please enter a temporary password (at least 6 characters).')
-          return
-        }
-        const { data: existingUser } = await apiClient.from('users').select('id').eq('email', email).maybeSingle()
-        if (existingUser) {
-          alert('A user with this email already exists. Use a different email or edit the existing user.')
-          return
-        }
-        const { data: authData, error: signUpError } = await apiClient.auth.adminCreateUser({
+        const role = userData.role || 'billing_staff'
+        const { data: created, error: createError } = await apiClient.auth.admin.createUser({
           email,
-          password: temporaryPassword,
-          full_name: userData.full_name || '',
-          role: userData.role || 'billing_staff',
-        })
-        if (signUpError) {
-          alert(signUpError.message || 'Failed to create user. Please try again.')
-          return
-        }
-        const newUserId = authData.user?.id
-        if (!newUserId) {
-          alert('User was created but could not get user id. Please refresh the user list.')
-          await fetchUsers()
-          setShowUserForm(false)
-          setEditingUser(null)
-          return
-        }
-        // Upsert so public.users row always exists (trigger may not run or can be delayed); required for timecards FK
-        const { error: upsertError } = await apiClient
-          .from('users')
-          .upsert(
-            {
-              id: newUserId,
-              email,
-              full_name: userData.full_name ?? null,
-              role: userData.role ?? 'billing_staff',
-              hourly_pay: userData.hourly_pay ?? null,
-              highlight_color: userData.highlight_color ?? '#eab308',
-              active: true,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'id' }
-          )
-        if (upsertError) {
-          console.error('Error upserting new user profile:', upsertError)
-          const isDuplicateEmail = upsertError.code === '23505' && (upsertError.message?.includes('users_email_key') || upsertError.message?.includes('email'))
-          alert(
-            isDuplicateEmail
-              ? 'A user with this email already exists. The sign-in email was sent; ask the existing user to use the link or change their email in profile.'
-              : 'User was created but profile update failed. You can edit the user to set details.'
-          )
-        } else {
-          // Ensure provider row exists and has correct level/cut (trigger may create row with default level 1 before we run)
-          if (userData.role === 'provider' && email) {
-            const level = providerLevel === 1 || providerLevel === 2 ? providerLevel : 1
-            const provider_cut_percent = providerCutPercent != null && providerCutPercent >= 0 && providerCutPercent <= 1 ? providerCutPercent : 0.7
-            // null = inherit clinic rate (don't write an override). A finite number in [0,1] is the
-            // decimal rate (e.g. 0.05 = 5%). Anything outside that range is treated as null.
-            const invoice_rate =
-              providerInvoiceRate === undefined || providerInvoiceRate === null
-                ? null
-                : Number.isFinite(providerInvoiceRate) && providerInvoiceRate >= 0 && providerInvoiceRate <= 1
+          full_name: userData.full_name ?? null,
+          role,
+          hourly_pay: userData.hourly_pay != null && userData.hourly_pay > 0 ? userData.hourly_pay : null,
+          highlight_color: userData.highlight_color ?? '#eab308',
+          ...(role === 'provider' && {
+            provider: {
+              level: providerLevel === 2 ? 2 : 1,
+              provider_cut_percent:
+                providerCutPercent != null && providerCutPercent >= 0 && providerCutPercent <= 1 ? providerCutPercent : 0.7,
+              // null = inherit the clinic rate; a number in [0, 1] is the provider's own rate (0.05 = 5%).
+              invoice_rate:
+                providerInvoiceRate != null && Number.isFinite(providerInvoiceRate) && providerInvoiceRate >= 0 && providerInvoiceRate <= 1
                   ? providerInvoiceRate
-                  : null
-            const { data: existing } = await apiClient.from('providers').select('id').eq('email', email).limit(1).maybeSingle()
-            const npiNew = (userData as { npi?: string | null }).npi ?? null
-            if (!existing) {
-              const fullName = (userData.full_name ?? '').trim() || 'User'
-              const spaceIdx = fullName.indexOf(' ')
-              const first_name = spaceIdx > 0 ? fullName.slice(0, spaceIdx) : fullName
-              const last_name = spaceIdx > 0 ? fullName.slice(spaceIdx + 1).trim() || '-' : '-'
-              await apiClient.from('providers').insert({
-                email,
-                first_name,
-                last_name,
-                npi: npiNew,
-                clinic_ids: [],
-                level,
-                provider_cut_percent,
-                invoice_rate,
-                active: true,
-              })
-            } else {
-              // Trigger already created provider with default level 1; update to chosen level/cut, npi, and active
-              await apiClient.from('providers').update({ level, provider_cut_percent, npi: npiNew, invoice_rate, active: true }).eq('email', email)
-            }
-          }
-          if (userData.hourly_pay != null && userData.hourly_pay > 0) {
-            const now = new Date()
-            const weekStart = new Date(now)
-            const day = weekStart.getDay()
-            const diff = weekStart.getDate() - day + (day === 0 ? -6 : 1)
-            weekStart.setDate(diff)
-            weekStart.setHours(0, 0, 0, 0)
-            const { error: tcError } = await apiClient.from('timecards').insert({
-              user_id: newUserId,
-              clock_in: now.toISOString(),
-              clock_out: now.toISOString(),
-              hours: 0,
-              hourly_pay: userData.hourly_pay,
-              week_start_date: weekStart.toISOString().split('T')[0],
-            })
-            if (tcError) {
-              console.error('Error saving hourly pay to timecards:', tcError)
-            }
-          }
+                  : null,
+              npi: (userData as { npi?: string | null }).npi ?? null,
+              show_visit_type_column: showVisitTypeColumn ?? false,
+            },
+          }),
+        })
+        if (createError || !created) {
+          alert(createError?.message || 'Failed to create user. Please try again.')
+          return
         }
-        // Send invite email with sign-in link so the new user can open it and have email/password pre-filled
-        const appOrigin = import.meta.env.VITE_APP_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
-        try {
-          const inviteRes = await fetch('/api/send-invite-email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, tempPassword: temporaryPassword, appOrigin }),
-          })
-          if (!inviteRes.ok) {
-            const errData = await inviteRes.json().catch(() => ({}))
-            console.error('Invite email failed:', errData)
-            alert('User was created but the sign-in link email could not be sent. You can share the temporary password with the user manually.')
-          }
-        } catch (inviteErr) {
-          console.error('Invite email error:', inviteErr)
-          alert('User was created but the sign-in link email could not be sent. You can share the temporary password with the user manually.')
-        }
+        alert(
+          created.inviteSent
+            ? `User added. We emailed ${email} a link to choose a password. The link works once and expires in 3 days.`
+            : `User added, but the email to ${email} could not be sent. Use the envelope button next to them to send the link again.`
+        )
         await fetchUsers()
         if (variant === 'super_admin') await fetchClinics()
         setShowUserForm(false)
@@ -546,6 +453,14 @@ export default function SuperAdminSettings() {
       console.error('Error saving user:', error)
       alert('Failed to save user. Please try again.')
     }
+  }
+
+  /** Emails a link to choose a password: for someone who never set one, or as a password reset. */
+  const handleSendSignInLink = async (user: User) => {
+    if (variant !== 'super_admin' || !user.email) return
+    if (!confirm(`Email ${user.email} a link to choose a new password? Any earlier link stops working.`)) return
+    const { error } = await apiClient.auth.admin.sendInvite(user.id)
+    alert(error ? error.message : `Link sent to ${user.email}. It works once and expires in 3 days.`)
   }
 
   const handleSaveAssignClinics = async (user: User, clinicIds: string[]) => {
@@ -671,30 +586,10 @@ export default function SuperAdminSettings() {
     setDeleteUserError('')
     setDeleteUserLoading(true)
     try {
-      // Confirms the password without a new sign-in, so no code is emailed. Wrong tries count toward the lockout.
-      const { error: signInError } = await apiClient.auth.verifyPassword(deleteUserPassword)
-      if (signInError) {
-        setDeleteUserError(signInError.message || 'Incorrect password.')
-        setDeleteUserLoading(false)
-        return
-      }
-      const token = getAuthToken()
-      if (!token) {
-        setDeleteUserError('Not signed in.')
-        setDeleteUserLoading(false)
-        return
-      }
-      const res = await fetch(`${getApiBase()}/api/super-admin/delete-user`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ userId: userToDelete.id }),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setDeleteUserError(typeof payload?.error === 'string' ? payload.error : 'Failed to delete user.')
+      // The server checks the password; wrong tries count toward the sign-in lockout.
+      const { error } = await apiClient.auth.admin.deleteUser({ userId: userToDelete.id, password: deleteUserPassword })
+      if (error) {
+        setDeleteUserError(error.message || 'Failed to delete user.')
         setDeleteUserLoading(false)
         return
       }
@@ -739,24 +634,17 @@ export default function SuperAdminSettings() {
     setToggleActiveError('')
     setToggleActiveLoading(true)
     try {
-      // Confirms the password without a new sign-in, so no code is emailed. Wrong tries count toward the lockout.
-      const { error: signInError } = await apiClient.auth.verifyPassword(toggleActivePassword)
-      if (signInError) {
-        setToggleActiveError(signInError.message || 'Incorrect password.')
+      // The server checks the password, then updates the user and their provider row together.
+      const nextActive = !(userToToggleActive.active !== false)
+      const { error } = await apiClient.auth.admin.setActive({
+        userId: userToToggleActive.id,
+        active: nextActive,
+        password: toggleActivePassword,
+      })
+      if (error) {
+        setToggleActiveError(error.message || 'Failed to update user active status.')
         setToggleActiveLoading(false)
         return
-      }
-      const nextActive = !(userToToggleActive.active !== false)
-      const { error } = await apiClient
-        .from('users')
-        .update({ active: nextActive, updated_at: new Date().toISOString() })
-        .eq('id', userToToggleActive.id)
-      if (error) throw error
-      if (userToToggleActive.email) {
-        await apiClient
-          .from('providers')
-          .update({ active: nextActive, updated_at: new Date().toISOString() })
-          .eq('email', userToToggleActive.email)
       }
       setShowToggleActiveModal(false)
       setUserToToggleActive(null)
@@ -957,34 +845,20 @@ export default function SuperAdminSettings() {
       setChangePasswordError('Please select a user.')
       return
     }
-    if (!changePasswordNew || changePasswordNew.length < 6) {
-      setChangePasswordError('New password must be at least 6 characters.')
+    if (!changePasswordNew || changePasswordNew.length < MIN_PASSWORD_LENGTH) {
+      setChangePasswordError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
       return
     }
     if (changePasswordNew !== changePasswordConfirm) {
       setChangePasswordError('New password and confirmation do not match.')
       return
     }
-    const { data: sessionData } = await apiClient.auth.getSession()
-    if (!sessionData?.session?.access_token) {
-      setChangePasswordError('You must be signed in to change a password.')
-      return
-    }
     setChangePasswordLoading(true)
     try {
-      const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
-      const adminUpdatePasswordUrl = apiBase ? `${apiBase}/api/auth/admin-update-password` : '/api/auth/admin-update-password'
-      const res = await fetch(adminUpdatePasswordUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionData.session.access_token}`,
-        },
-        body: JSON.stringify({ userId: changePasswordUserId, newPassword: changePasswordNew }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setChangePasswordError(data.error || 'Failed to update password.')
+      // The server holds the password to the same rules as everyone's and signs that person out everywhere.
+      const { error } = await apiClient.auth.admin.setPassword(changePasswordUserId, changePasswordNew)
+      if (error) {
+        setChangePasswordError(error.message || 'Failed to update password.')
         setChangePasswordLoading(false)
         return
       }
@@ -1042,18 +916,21 @@ export default function SuperAdminSettings() {
                 <div>
                   <div className="flex justify-between items-center mb-4">
                     <h2 className="text-xl font-semibold text-white">User Management</h2>
-                    <div className="flex items-center gap-4">
-                      <button
-                        onClick={() => {
-                          setEditingUser(null)
-                          setShowUserForm(true)
-                        }}
-                        className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
-                      >
-                        <Plus size={18} />
-                        Add User
-                      </button>
-                    </div>
+                    {/* Only a super admin can add accounts; the server refuses anyone else. */}
+                    {variant === 'super_admin' && (
+                      <div className="flex items-center gap-4">
+                        <button
+                          onClick={() => {
+                            setEditingUser(null)
+                            setShowUserForm(true)
+                          }}
+                          className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
+                        >
+                          <Plus size={18} />
+                          Add User
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="table-container dark-theme">
@@ -1194,6 +1071,16 @@ export default function SuperAdminSettings() {
                                   </button>
                                   {variant === 'super_admin' && user.id !== userProfile?.id && (
                                     <>
+                                      {user.active !== false && (
+                                        <button
+                                          onClick={() => void handleSendSignInLink(user)}
+                                          className="text-primary-400 hover:text-primary-300"
+                                          style={{ padding: '4px' }}
+                                          title="Email a link to choose a password"
+                                        >
+                                          <Mail size={16} />
+                                        </button>
+                                      )}
                                       <button
                                         onClick={() => openToggleActiveModal(user)}
                                         className={user.active !== false ? 'text-amber-400 hover:text-amber-300' : 'text-emerald-400 hover:text-emerald-300'}
@@ -1615,9 +1502,9 @@ export default function SuperAdminSettings() {
                           value={changePasswordNew}
                           onChange={(e) => setChangePasswordNew(e.target.value)}
                           className="w-full px-3 py-2 pr-10 rounded-lg border border-white/20 bg-white/10 text-white placeholder-white/50"
-                          placeholder="At least 6 characters"
+                          placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
                           required
-                          minLength={6}
+                          minLength={MIN_PASSWORD_LENGTH}
                           autoComplete="new-password"
                         />
                         <button
@@ -1643,7 +1530,7 @@ export default function SuperAdminSettings() {
                           className="w-full px-3 py-2 pr-10 rounded-lg border border-white/20 bg-white/10 text-white placeholder-white/50"
                           placeholder="Confirm new password"
                           required
-                          minLength={6}
+                          minLength={MIN_PASSWORD_LENGTH}
                           autoComplete="new-password"
                         />
                         <button
@@ -1656,13 +1543,19 @@ export default function SuperAdminSettings() {
                         </button>
                       </div>
                     </div>
+                    <ul className="list-disc pl-5 text-xs text-white/70 space-y-1">
+                      {PASSWORD_RULES.map((rule) => (
+                        <li key={rule}>{rule}</li>
+                      ))}
+                      <li>Sending the user a link from User Management is safer: then only they know the password.</li>
+                    </ul>
                     {changePasswordError && (
                       <p className="text-sm text-red-400">{changePasswordError}</p>
                     )}
                     {changePasswordSuccess && (
                       <p className="text-sm text-green-400 flex items-center gap-2">
                         <Check size={16} />
-                        Password changed successfully.
+                        Password changed. That user has been signed out on all devices.
                       </p>
                     )}
                     <button
@@ -1992,7 +1885,7 @@ function UserFormModal({
   providers: Provider[]
   providerLevelsMap: Record<string, number>
   variant: Variant | null
-  onSave: (data: Partial<User>, providerLevel?: number, providerCutPercent?: number, temporaryPassword?: string, showVisitTypeColumn?: boolean, providerInvoiceRate?: number | null) => Promise<void>
+  onSave: (data: Partial<User>, providerLevel?: number, providerCutPercent?: number, showVisitTypeColumn?: boolean, providerInvoiceRate?: number | null) => Promise<void>
   onClose: () => void
 }) {
   const providersForUser = user?.role === 'provider' && user?.email ? providers.filter(p => p.email === user.email) : []
@@ -2031,18 +1924,17 @@ function UserFormModal({
     invoice_rate_mode: initialInvoiceRateMode,
     invoice_rate_pct: initialInvoiceRatePctStr,
     hourly_pay: user?.hourly_pay ?? '',
-    password: '',
     npi: initialNpi,
   })
-  // Add-User save can take a few seconds — it creates the auth user, inserts the users row,
-  // optionally inserts a providers row, and POSTs to /api/send-invite-email. Track an `isSaving`
-  // flag so the Save button can show a spinner and Cancel can be disabled to prevent double-submit.
+  // Add-User save can take a few seconds while the server saves the account and sends the email.
+  // Track an `isSaving` flag so the Save button can show a spinner and Cancel can be disabled to
+  // prevent double-submit.
   const [isSaving, setIsSaving] = useState(false)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (isSaving) return
-    const { provider_level, provider_cut_percent, show_visit_type_column, invoice_rate_mode, invoice_rate_pct, hourly_pay, password, first_name, last_name, npi, ...rest } = formData
+    const { provider_level, provider_cut_percent, show_visit_type_column, invoice_rate_mode, invoice_rate_pct, hourly_pay, first_name, last_name, npi, ...rest } = formData
     const full_name = [first_name, last_name].map(s => (s || '').trim()).filter(Boolean).join(' ') || undefined
     const userData = {
       ...rest,
@@ -2068,7 +1960,6 @@ function UserFormModal({
         userData,
         formData.role === 'provider' ? provider_level : undefined,
         formData.role === 'provider' ? provider_cut_percent : undefined,
-        user ? undefined : password,
         formData.role === 'provider' ? show_visit_type_column : undefined,
         providerInvoiceRate
       )
@@ -2103,17 +1994,9 @@ function UserFormModal({
             </div>
 
             {!user && (
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Temporary password</label>
-                <input
-                  type="password"
-                  value={formData.password}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  placeholder="Min 6 characters"
-                  minLength={6}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-black"
-                />
-                <p className="text-xs text-gray-500 mt-1">User will sign in with this password; they can change it later.</p>
+              <div className="flex items-start gap-2 rounded-lg bg-gray-50 border border-gray-200 p-3 text-xs text-gray-600">
+                <Mail size={16} className="mt-0.5 shrink-0 text-gray-500" />
+                <p>We'll email this address a link to choose their own password. The link works once and expires in 3 days.</p>
               </div>
             )}
 

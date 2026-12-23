@@ -46,12 +46,6 @@ export default function Landing() {
               ) : (
                 <div className="flex gap-3">
                   <Link
-                    to="/signup"
-                    className="px-6 py-2.5 bg-white/10 backdrop-blur-sm text-white rounded-lg hover:bg-white/20 transition-all duration-200 font-semibold border border-white/20"
-                  >
-                    Sign Up
-                  </Link>
-                  <Link
                     to="/login"
                     className="px-6 py-2.5 bg-gradient-to-r from-primary-500 to-primary-600 text-white rounded-lg hover:from-primary-600 hover:to-primary-700 transition-all duration-200 font-semibold shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
                   >

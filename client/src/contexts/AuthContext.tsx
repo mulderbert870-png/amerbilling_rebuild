@@ -14,7 +14,6 @@ interface AuthContextType {
   resendSignInCode: (challengeId: string) => Promise<{ resendAfter: number; expiresIn: number }>
   setNewPasswordAndSignIn: (challengeId: string, newPassword: string) => Promise<SignInStep>
   signOut: () => Promise<void>
-  signUp: (email: string, password: string, fullName: string, role: string) => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -212,20 +211,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const signUp = async (email: string, password: string, fullName: string, role: string) => {
-    const { error } = await apiClient.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: fullName,
-          role,
-        },
-      },
-    })
-    if (error) throw error
-  }
-
   return (
     <AuthContext.Provider
       value={{
@@ -238,7 +223,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         resendSignInCode,
         setNewPasswordAndSignIn,
         signOut,
-        signUp,
       }}
     >
       {children}

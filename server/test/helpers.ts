@@ -23,6 +23,7 @@ export const testConfig = (overrides: Partial<Config> = {}): Config => ({
   EMAIL_MODE: 'console',
   SMTP_PORT: 465,
   SMTP_SECURE: true,
+  APP_ORIGIN: 'http://app.test',
   ...overrides,
 })
 
@@ -37,6 +38,14 @@ export class TestMailer implements Mailer {
       throw new Error('SMTP down')
     }
     this.sent.push(email)
+  }
+
+  /** The secret in the latest invite link sent to `to`. */
+  inviteFor(to: string): string {
+    const email = this.sent.findLast((e) => e.to === to)
+    const token = email?.text.match(/\/accept-invite#token=([A-Za-z0-9_-]+)/)?.[1]
+    if (!token) throw new Error(`No invite link was sent to ${to}`)
+    return token
   }
 
   /** The code in the latest email to `to`. */

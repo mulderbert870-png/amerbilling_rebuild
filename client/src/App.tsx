@@ -18,7 +18,7 @@ function ClinicDetailWithProviderKey() {
 }
 import Invoices from '@/pages/Invoices'
 import Login from '@/pages/Login'
-import Signup from '@/pages/Signup'
+import AcceptInvite from '@/pages/AcceptInvite'
 import LandingNew from '@/pages/Landing_new'
 import Layout from '@/components/Layout'
 import ProviderDashboardPage from '@/pages/providers/ProviderDashboardPage'
@@ -70,7 +70,9 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
-      <Route path="/signup" element={<Signup />} />
+      {/* Accounts are made by a super admin; old sign-up links go to the sign-in page. */}
+      <Route path="/signup" element={<Navigate to="/login" replace />} />
+      <Route path="/accept-invite" element={<AcceptInvite />} />
       {/* <Route path="/" element={<Landing />} /> */}
       <Route path="/" element={<LandingNew />} />
       <Route
