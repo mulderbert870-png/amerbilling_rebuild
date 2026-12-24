@@ -50,6 +50,8 @@ export interface User {
   active?: boolean
   created_at: string
   updated_at: string
+  /** For a provider, in the user list: their provider record's settings. */
+  provider?: import('@/lib/nativeClient').ManagedProvider | null
 }
 
 export interface Clinic {

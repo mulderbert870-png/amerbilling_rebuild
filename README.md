@@ -49,6 +49,22 @@ Links are kept in the existing `invite_tokens` table, as a hash only, so the dat
 changed and a copy of it can't be used to open a link. Archiving or deleting a user asks for the
 super admin's own password, and the server checks it.
 
+## Roles and clinics
+
+The server decides what each person may do; the screens only hide what won't work. On every
+request it reads the person's role and clinics from the database, so a change applies at once.
+
+- What each role may read or change is one table, `PERMISSIONS` in `server/src/auth/access.ts`.
+  The view-only roles change nothing but their own timecard.
+- A super admin reaches every clinic. Everyone else reaches only their own clinics: admins too, as
+  the screens have always shown. A provider's clinics are those of their provider record.
+- Another clinic's record answers "not found", so it doesn't reveal that it exists.
+- In User Management, a super admin changes anyone except other super admins. An admin changes
+  only the staff and providers in their clinics: name, pay, NPI, and which of the admin's own
+  clinics they work at. Role, email, color and a provider's level, cut and rate are the super
+  admin's. Nobody changes their own role.
+- `GET /api/me/access` tells the screens what the signed-in person may do.
+
 ## Server settings
 
 For the server, set `EMAIL_MODE=smtp` and the `SMTP_*` settings in `server/.env` (see

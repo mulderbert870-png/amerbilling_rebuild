@@ -40,6 +40,50 @@ export type InviteInfo = { email: string; fullName: string | null; hasPassword: 
 
 type Result<T> = Promise<{ data: T | null; error: ApiError | null }>
 
+/** A provider's settings, on a person in the user list. Pay settings come to a super admin only. */
+export type ManagedProvider = {
+  id: string
+  npi: string | null
+  active: boolean
+  level?: 1 | 2
+  provider_cut_percent?: number
+  invoice_rate?: number | null
+  show_visit_type_column?: boolean
+}
+
+/** A person as the user list shows them. Never includes a password. */
+export type ManagedUser = {
+  id: string
+  email: string
+  full_name: string | null
+  role: string
+  clinic_ids: string[]
+  highlight_color: string | null
+  hourly_pay: number | null
+  active: boolean
+  created_at: string
+  updated_at: string
+  provider: ManagedProvider | null
+}
+
+/** What a super admin may change about a person. An admin may change only `full_name` and `hourly_pay`. */
+export type PersonChanges = Partial<{
+  email: string
+  full_name: string | null
+  role: string
+  hourly_pay: number | null
+  highlight_color: string
+}>
+
+/** A provider's settings. An admin may change only `npi`. */
+export type ProviderChanges = Partial<{
+  level: 1 | 2
+  provider_cut_percent: number
+  invoice_rate: number | null
+  npi: string | null
+  show_visit_type_column: boolean
+}>
+
 export type AppUser = {
   id: string
   email?: string
@@ -219,14 +263,24 @@ function accessTokenExpSecondsFromJwt(accessToken: string): number | null {
 
 type AuthListener = (event: string, session: AppSession | null) => void
 
-async function postJson(path: string, body: unknown, token?: string | null): Promise<{ res: Response; json: any }> {
+async function sendJson(
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT',
+  path: string,
+  body: unknown,
+  token?: string | null,
+): Promise<{ res: Response; json: any }> {
   const res = await fetch(`${apiBase()}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
   })
   return { res, json: await res.json().catch(() => ({})) }
 }
+
+const postJson = (path: string, body: unknown, token?: string | null) => sendJson('POST', path, body, token)
 
 /** Turns a server error reply into an ApiError, keeping lockout and retry details. */
 function toApiError(res: Response, json: any, fallback: string): ApiError {
@@ -660,6 +714,42 @@ export class NativeClient {
 
   readonly storage = {
     from: (bucket: string) => new StorageBucket(bucket, () => this.getAccessToken()),
+  }
+
+  /** A signed-in request, refreshing the access token first if it is about to expire. */
+  private async signedRequest(method: 'GET' | 'POST' | 'PATCH' | 'PUT', path: string, body?: unknown) {
+    await this.refreshAccessTokenIfStale()
+    return sendJson(method, path, body, this.getAccessToken())
+  }
+
+  /** The person the server sends back after a change, or the server's reason for refusing. */
+  private async personResult(request: Promise<{ res: Response; json: any }>, fallback: string): Result<ManagedUser> {
+    const { res, json } = await request
+    return res.ok && json?.user ? { data: json.user as ManagedUser, error: null } : { data: null, error: toApiError(res, json, fallback) }
+  }
+
+  /**
+   * The user list and changes to people. The server decides who may do what: a super admin manages
+   * everyone, an admin the staff and providers in their own clinics.
+   */
+  readonly people = {
+    list: async (): Result<ManagedUser[]> => {
+      const { res, json } = await this.signedRequest('GET', '/api/users')
+      return res.ok ? { data: (json.users ?? []) as ManagedUser[], error: null } : { data: null, error: toApiError(res, json, 'Could not load users.') }
+    },
+    update: (userId: string, changes: PersonChanges) =>
+      this.personResult(this.signedRequest('PATCH', `/api/users/${encodeURIComponent(userId)}`, changes), 'Could not save the user.'),
+    /** The clinics the person works at. An admin's choice changes only the admin's own clinics. */
+    setClinics: (userId: string, clinicIds: string[]) =>
+      this.personResult(
+        this.signedRequest('PUT', `/api/users/${encodeURIComponent(userId)}/clinics`, { clinic_ids: clinicIds }),
+        'Could not save the clinics.',
+      ),
+    updateProvider: (userId: string, changes: ProviderChanges) =>
+      this.personResult(
+        this.signedRequest('PATCH', `/api/users/${encodeURIComponent(userId)}/provider`, changes),
+        "Could not save the provider's settings.",
+      ),
   }
 
   private listeners = new Set<AuthListener>()

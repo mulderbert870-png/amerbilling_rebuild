@@ -2,10 +2,13 @@ import helmet from '@fastify/helmet'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import type { Config } from './config.js'
 import { createMailer, type Mailer } from './email/mailer.js'
+import { accessPlugin } from './plugins/access.js'
 import { dbPlugin } from './plugins/db.js'
 import { accountRoutes } from './routes/accounts.js'
 import { authRoutes } from './routes/auth.js'
+import { clinicRoutes } from './routes/clinics.js'
 import { healthRoutes } from './routes/health.js'
+import { userRoutes } from './routes/users.js'
 
 export type AppOptions = {
   /** Replaces email sending, so tests can read the codes. */
@@ -44,6 +47,10 @@ export async function buildApp(config: Config, options: AppOptions = {}): Promis
   const mailer = options.mailer ?? createMailer(config, app.log)
   const clock = options.now && { now: options.now }
   await app.register(authRoutes, { secret: config.JWT_SECRET, mailer, ...clock })
+  // Every data route checks role and clinic through the access plugin (auth/access.ts holds the rules).
+  await app.register(accessPlugin)
   await app.register(accountRoutes, { mailer, appOrigin: config.APP_ORIGIN, ...clock })
+  await app.register(userRoutes, { ...clock })
+  await app.register(clinicRoutes)
   return app
 }

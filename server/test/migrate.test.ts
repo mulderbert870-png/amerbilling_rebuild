@@ -13,6 +13,10 @@ let admin: Pool
 let pool: Pool
 let dir: string
 
+// Creating or dropping a database waits for a checkpoint, which can take over 10 s on Windows
+// while the other test files are writing.
+const DATABASE_STEP_MS = 60_000
+
 beforeAll(async () => {
   admin = new Pool({ connectionString: testDatabaseUrl() })
   await admin.query(`DROP DATABASE IF EXISTS ${DB}`)
@@ -21,13 +25,13 @@ beforeAll(async () => {
   url.pathname = `/${DB}`
   pool = new Pool({ connectionString: url.toString() })
   dir = await mkdtemp(join(tmpdir(), 'matrix-migrations-'))
-})
+}, DATABASE_STEP_MS)
 afterAll(async () => {
   await pool.end()
   await admin.query(`DROP DATABASE IF EXISTS ${DB}`)
   await admin.end()
   await rm(dir, { recursive: true, force: true })
-})
+}, DATABASE_STEP_MS)
 beforeEach(async () => {
   await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
   await writeFile(join(dir, '0001_baseline.sql'), 'CREATE TABLE public.users (id int);\n')

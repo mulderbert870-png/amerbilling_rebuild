@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import fp from 'fastify-plugin'
 import { z } from 'zod'
 import { INVITE_TTL_MS, Invites } from '../auth/invites.js'
@@ -15,7 +15,7 @@ import { publicUser } from './auth.js'
 export type AccountOptions = { mailer: Mailer; appOrigin: string; now?: () => number }
 
 /** Roles a super admin can give a new account. A new super admin is not made from the screens. */
-const NEW_ACCOUNT_ROLES = [
+export const NEW_ACCOUNT_ROLES = [
   'admin',
   'view_only_admin',
   'billing_staff',
@@ -67,11 +67,7 @@ export const accountRoutes = fp<AccountOptions>(
     const lastInviteAt = new Map<string, number>()
 
     // Signed in, and a super admin now: the role is read from the database on every request.
-    const superAdminOnly = async (request: FastifyRequest, reply: FastifyReply) => {
-      await app.requireUser(request, reply)
-      if (reply.sent) return reply
-      if (request.user?.role !== 'super_admin') return reply.code(403).send({ error: 'Only a super admin can do this.' })
-    }
+    const superAdminOnly = app.guard('accounts', 'write')
     const superAdmin = { preHandler: superAdminOnly }
 
     /** Emails a link to choose a password. False if the email could not be sent. */
@@ -266,7 +262,7 @@ export const accountRoutes = fp<AccountOptions>(
       return { ok: true }
     })
   },
-  { name: 'accounts', dependencies: ['db', 'auth'] },
+  { name: 'accounts', dependencies: ['db', 'auth', 'access'] },
 )
 
 function createProblem(error: z.ZodError): string {

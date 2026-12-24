@@ -9,6 +9,7 @@ import {
   Loader2, Mail, MapPin, Palette, Plus, Search, Stethoscope, Trash2, Unlock, Upload, UserCheck, Users,
 } from 'lucide-react'
 import { cn, formatDate, formatDateTime, readableTextColor } from '@/lib/utils'
+import type { PersonChanges, ProviderChanges } from '@/lib/nativeClient'
 import {
   Avatar, Button, buttonClass, Callout, checkboxClass, Field, IconButton, IconGap, inputClass, Modal, Panel,
   PanelHeader, Pill, ROLE_LABELS, RolePill, Switch, ToastProvider, useToast,
@@ -128,10 +129,7 @@ function SuperAdminSettings() {
   const [billingCodes, setBillingCodes] = useState<BillingCode[]>([])
   const [clinics, setClinics] = useState<Clinic[]>([])
   const [clinicAddressesByClinic, setClinicAddressesByClinic] = useState<Record<string, string[]>>({})
-  const [providers, setProviders] = useState<Provider[]>([])
   const [providersByClinic, setProvidersByClinic] = useState<Record<string, Provider[]>>({})
-  const [providerLevelsMap, setProviderLevelsMap] = useState<Record<string, number>>({})
-  const [providerLevelsLoadError, setProviderLevelsLoadError] = useState(false)
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([])
   const [lockedSheets, setLockedSheets] = useState<ProviderSheet[]>([])
   const [loading, setLoading] = useState(true)
@@ -197,10 +195,10 @@ function SuperAdminSettings() {
   useEffect(() => {
     if (activeTab !== 'change-password' || variant !== 'super_admin') return
     const load = async () => {
-      const { data, error } = await apiClient.from('users').select('*').order('email')
+      const { data, error } = await apiClient.people.list()
       if (!error && data) {
-        setChangePasswordUserList((data as User[]) || [])
-        setChangePasswordUserId((prev) => (prev ? prev : (data[0] as User)?.id ?? ''))
+        setChangePasswordUserList(data as unknown as User[])
+        setChangePasswordUserId((prev) => (prev ? prev : data[0]?.id ?? ''))
       }
     }
     load()
@@ -232,16 +230,11 @@ function SuperAdminSettings() {
 
   const fetchUsers = async () => {
     try {
-      const { data, error } = await apiClient.from('users').select('*').order('email').not('role', 'eq', 'super_admin')
+      // The server returns only the people this person may see: everyone for a super admin,
+      // the people in their own clinics for an admin.
+      const { data, error } = await apiClient.people.list()
       if (error) throw error
-      let list = data || []
-      if (variant === 'admin' && userProfile?.clinic_ids?.length) {
-        list = list.filter((u: User) =>
-          (u.clinic_ids || []).some((cid: string) => userProfile.clinic_ids.includes(cid))
-        )
-      }
-      
-      setUsers(list)
+      setUsers((data ?? []).filter((u) => u.role !== 'super_admin') as unknown as User[])
     } catch (error) {
       console.error('Error fetching users:', error)
     }
@@ -308,20 +301,6 @@ function SuperAdminSettings() {
       })
 
       setProvidersByClinic(grouped)
-      setProviders(providerList)
-
-      // Provider level is on providers table (level column, 1 or 2)
-      if (providerList.length > 0 && variant === 'super_admin') {
-        const map: Record<string, number> = {}
-        providerList.forEach((p: Provider) => {
-          map[p.id] = p.level === 2 ? 2 : 1
-        })
-        setProviderLevelsMap(map)
-        setProviderLevelsLoadError(false)
-      } else {
-        setProviderLevelsMap({})
-        setProviderLevelsLoadError(false)
-      }
     } catch (error) {
       console.error('Error fetching providers:', error)
     }
@@ -372,64 +351,38 @@ function SuperAdminSettings() {
   ) => {
     try {
       if (editingUser) {
-        // users table does not have npi (it lives on providers); omit it from the users update
-        const { npi: _npi, ...userDataForUsers } = userData as typeof userData & { npi?: string | null }
-        const payload = { ...userDataForUsers }
-        if (variant === 'super_admin' && userProfile?.id === editingUser.id && editingUser.role === 'super_admin') {
-          payload.highlight_color = '#2d7e83'
+        // The server applies a change only if this person may make it: an admin changes name and pay,
+        // a super admin also email, role and color (server/src/routes/users.ts).
+        const changes: PersonChanges = { full_name: userData.full_name ?? null, hourly_pay: userData.hourly_pay ?? null }
+        if (variant === 'super_admin') {
+          const email = (userData.email ?? '').trim()
+          if (email && email.toLowerCase() !== editingUser.email.toLowerCase()) changes.email = email
+          if (userData.role && userData.role !== editingUser.role) changes.role = userData.role
+          if (userData.highlight_color && userData.highlight_color !== editingUser.highlight_color) {
+            changes.highlight_color = userData.highlight_color
+          }
         }
-        const { error } = await apiClient
-          .from('users')
-          .update(payload)
-          .eq('id', editingUser.id)
-
-        if (error) throw error
-
-        // For providers: keep providers table in sync (name, clinic_ids, level, provider_cut_percent) so Clinic Management shows correct names
-        if (editingUser.role === 'provider' && editingUser.email) {
-          const fullName = (userData.full_name ?? '').trim() || 'User'
-          const spaceIdx = fullName.indexOf(' ')
-          const first_name = spaceIdx > 0 ? fullName.slice(0, spaceIdx) : fullName
-          const last_name = spaceIdx > 0 ? fullName.slice(spaceIdx + 1).trim() || '-' : '-'
-
-          const providersForEmail = providers.filter(p => p.email === editingUser.email)
-          const npi = (userData as { npi?: string | null }).npi ?? null
-          for (const p of providersForEmail) {
-            const updatePayload: { first_name?: string; last_name?: string; npi?: string | null; clinic_ids?: string[]; level?: number; provider_cut_percent?: number; show_visit_type_column?: boolean; invoice_rate?: number | null; updated_at: string } = {
-              first_name,
-              last_name,
-              npi,
-              updated_at: new Date().toISOString(),
-            }
-            if (userData.clinic_ids != null && Array.isArray(userData.clinic_ids)) {
-              updatePayload.clinic_ids = userData.clinic_ids
-            }
-            if (variant === 'super_admin') {
-              if (providerLevel !== undefined && (providerLevel === 1 || providerLevel === 2)) {
-                updatePayload.level = providerLevel
-              }
-              if (providerCutPercent !== undefined && providerCutPercent >= 0 && providerCutPercent <= 1) {
-                updatePayload.provider_cut_percent = providerCutPercent
-              }
-              if (showVisitTypeColumn !== undefined) {
-                updatePayload.show_visit_type_column = showVisitTypeColumn
-              }
-              if (providerInvoiceRate !== undefined) {
-                // null clears the override (provider falls back to the clinic rate); a finite
-                // number in [0, 1] persists as the per-provider rate.
-                updatePayload.invoice_rate =
-                  providerInvoiceRate === null
-                    ? null
-                    : Number.isFinite(providerInvoiceRate) && providerInvoiceRate >= 0 && providerInvoiceRate <= 1
-                      ? providerInvoiceRate
-                      : null
-              }
-            }
-            const { error: providerError } = await apiClient
-              .from('providers')
-              .update(updatePayload)
-              .eq('id', p.id)
-            if (providerError) throw providerError
+        const saved = await apiClient.people.update(editingUser.id, changes)
+        if (saved.error) {
+          toast(saved.error.message, 'error')
+          return
+        }
+        if ((userData.role ?? editingUser.role) === 'provider') {
+          const npi = ((userData as { npi?: string | null }).npi ?? '').trim() || null
+          const providerChanges: ProviderChanges =
+            variant === 'super_admin'
+              ? {
+                  npi,
+                  level: providerLevel === 2 ? 2 : 1,
+                  ...(providerCutPercent !== undefined && providerCutPercent >= 0 && providerCutPercent <= 1 && { provider_cut_percent: providerCutPercent }),
+                  ...(showVisitTypeColumn !== undefined && { show_visit_type_column: showVisitTypeColumn }),
+                  ...(providerInvoiceRate !== undefined && { invoice_rate: providerInvoiceRate }),
+                }
+              : { npi }
+          const savedProvider = await apiClient.people.updateProvider(editingUser.id, providerChanges)
+          if (savedProvider.error) {
+            toast(savedProvider.error.message, 'error')
+            return
           }
         }
         await fetchUsers()
@@ -496,94 +449,17 @@ function SuperAdminSettings() {
   }
 
   const handleSaveAssignClinics = async (user: User, clinicIds: string[]) => {
-    try {
-      const previousClinicIds = Array.isArray(user.clinic_ids) ? user.clinic_ids : []
-      const newlyAssignedClinicIds = clinicIds.filter((cid) => !previousClinicIds.includes(cid))
-
-      // Always update users table – this is the source of truth for clinic access for all roles (admin, billing_staff, office_staff, provider)
-      const { error: userError } = await apiClient
-        .from('users')
-        .update({ clinic_ids: clinicIds })
-        .eq('id', user.id)
-
-      if (userError) throw userError
-
-      // For providers, also update the providers table so provider sheet/schedule and sidebar use correct clinic_ids
-      if (user.role === 'provider' && user.email) {
-        let providerId: string | null = null
-        const { data: existingProvider } = await apiClient.from('providers').select('id').eq('email', user.email).limit(1).maybeSingle()
-        if (existingProvider) {
-          providerId = existingProvider.id
-          const { error: providerError } = await apiClient.from('providers').update({ clinic_ids: clinicIds }).eq('email', user.email)
-          if (providerError) throw providerError
-        } else {
-          const fullName = (user.full_name ?? '').trim() || 'User'
-          const spaceIdx = fullName.indexOf(' ')
-          const first_name = spaceIdx > 0 ? fullName.slice(0, spaceIdx) : fullName
-          const last_name = spaceIdx > 0 ? fullName.slice(spaceIdx + 1).trim() || '-' : '-'
-          const { data: insertedProvider, error: insertErr } = await apiClient
-            .from('providers')
-            .insert({
-              email: user.email,
-              first_name,
-              last_name,
-              clinic_ids: clinicIds,
-            })
-            .select('id')
-            .maybeSingle()
-          if (insertErr) throw insertErr
-          providerId = insertedProvider?.id ?? null
-        }
-
-        // Ensure newly assigned clinics have a provider sheet for the current month.
-        if (providerId && newlyAssignedClinicIds.length > 0) {
-          const now = new Date()
-          const month = now.getMonth() + 1
-          const year = now.getFullYear()
-
-          for (const clinicId of newlyAssignedClinicIds) {
-            const clinicPayroll = (clinics.find((c) => c.id === clinicId)?.payroll ?? 1) as 1 | 2
-            const { data: existingSheet, error: findSheetError } = await apiClient
-              .from('provider_sheets')
-              .select('id')
-              .eq('clinic_id', clinicId)
-              .eq('provider_id', providerId)
-              .eq('month', month)
-              .eq('year', year)
-              .eq('payroll', clinicPayroll)
-              .limit(1)
-              .maybeSingle()
-
-            if (findSheetError) {
-              throw findSheetError
-            }
-
-            if (!existingSheet) {
-              const { error: createSheetError } = await apiClient.from('provider_sheets').insert({
-                clinic_id: clinicId,
-                provider_id: providerId,
-                month,
-                year,
-                payroll: clinicPayroll,
-                locked: false,
-                locked_columns: [],
-              })
-              if (createSheetError && createSheetError.code !== '23505') {
-                throw createSheetError
-              }
-            }
-          }
-        }
-      }
-
-      await fetchUsers()
-      setShowAssignClinicModal(false)
-      setAssignClinicUser(null)
-      toast(`Clinics saved for ${user.full_name || user.email}`)
-    } catch (error) {
-      console.error('Error assigning clinics:', error)
-      toast('Could not save the clinics. Please try again.', 'error')
+    // The server keeps a provider's record in step and starts this month's sheet in a newly added
+    // clinic. An admin's choice changes only the admin's own clinics.
+    const { error } = await apiClient.people.setClinics(user.id, clinicIds)
+    if (error) {
+      toast(error.message, 'error')
+      return
     }
+    await fetchUsers()
+    setShowAssignClinicModal(false)
+    setAssignClinicUser(null)
+    toast(`Clinics saved for ${user.full_name || user.email}`)
   }
 
   const openToggleActiveModal = (user: User) => {
@@ -639,25 +515,15 @@ function SuperAdminSettings() {
   }
 
   const handleToggleShowVisitType = async (user: User) => {
-    if (user.role !== 'provider' || !user.email) return
-    const providersForEmail = providers.filter(p => p.email === user.email)
-    if (providersForEmail.length === 0) return
-    const current = providersForEmail[0].show_visit_type_column ?? false
-    const next = !current
-    try {
-      const { error } = await apiClient
-        .from('providers')
-        .update({ show_visit_type_column: next, updated_at: new Date().toISOString() })
-        .eq('email', user.email)
-      if (error) throw error
-      setProviders(prev =>
-        prev.map(p => (p.email === user.email ? { ...p, show_visit_type_column: next } : p))
-      )
-      toast(`Visit Type column ${next ? 'on' : 'off'} for ${user.full_name || user.email}`)
-    } catch (err) {
-      console.error('Error toggling show visit type:', err)
-      toast('Could not change the Visit Type column. Please try again.', 'error')
+    if (user.role !== 'provider' || !user.provider) return
+    const next = !(user.provider.show_visit_type_column ?? false)
+    const { data, error } = await apiClient.people.updateProvider(user.id, { show_visit_type_column: next })
+    if (error || !data) {
+      toast(error?.message ?? 'Could not change the Visit Type column. Please try again.', 'error')
+      return
     }
+    setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, provider: data.provider } : u)))
+    toast(`Visit Type column ${next ? 'on' : 'off'} for ${user.full_name || user.email}`)
   }
 
   const handleConfirmToggleActive = async () => {
@@ -978,10 +844,7 @@ function SuperAdminSettings() {
   }
 
   const exportUsers = async () => {
-    const { data, error } = await apiClient
-      .from('users')
-      .select('full_name,email,role,hourly_pay')
-      .order('email', { ascending: true })
+    const { data, error } = await apiClient.people.list()
     if (error) throw error
     downloadCsv(
       'users',
@@ -1269,8 +1132,8 @@ function SuperAdminSettings() {
                     {visibleUsers.map((user) => {
                       const isActive = user.active !== false
                       const isSelf = user.id === userProfile?.id
-                      const provider = user.role === 'provider' ? providers.find((p) => p.email === user.email) : undefined
-                      const level = provider ? providerLevelsMap[provider.id] ?? (providerLevelsLoadError ? null : 1) : null
+                      const provider = user.role === 'provider' ? user.provider ?? undefined : undefined
+                      const level = provider?.level ?? null
                       const cutPercent = provider ? Math.round((provider.provider_cut_percent ?? 0.7) * 100) : null
                       const named = user.clinic_ids.filter((id) => clinicNameById[id])
                       const moreClinics = user.clinic_ids.length - Math.min(named.length, 2)
@@ -1799,8 +1662,6 @@ function SuperAdminSettings() {
       {showUserForm && (
         <UserFormModal
           user={editingUser}
-          providers={providers}
-          providerLevelsMap={providerLevelsMap}
           variant={variant}
           onClose={() => {
             setShowUserForm(false)
@@ -2166,28 +2027,25 @@ function ConfirmPasswordField({
 
 function UserFormModal({
   user,
-  providers,
-  providerLevelsMap,
   variant,
   onClose,
   onSave,
 }: {
   user: User | null
-  providers: Provider[]
-  providerLevelsMap: Record<string, number>
   variant: Variant | null
   onSave: (data: Partial<User>, providerLevel?: number, providerCutPercent?: number, showVisitTypeColumn?: boolean, providerInvoiceRate?: number | null) => Promise<void>
   onClose: () => void
 }) {
-  const providersForUser = user?.role === 'provider' && user?.email ? providers.filter(p => p.email === user.email) : []
-  const initialLevel = providersForUser.length > 0 ? (providerLevelsMap[providersForUser[0].id] ?? 1) : 1
-  const initialCutPercent = providersForUser.length > 0 ? (providersForUser[0].provider_cut_percent ?? 0.7) : 0.7
-  const initialShowVisitTypeColumn = providersForUser.length > 0 ? (providersForUser[0].show_visit_type_column ?? false) : false
+  // A provider's settings come with them in the user list (pay settings for a super admin only).
+  const providerRecord = user?.role === 'provider' ? user.provider ?? null : null
+  const initialLevel = providerRecord?.level ?? 1
+  const initialCutPercent = providerRecord?.provider_cut_percent ?? 0.7
+  const initialShowVisitTypeColumn = providerRecord?.show_visit_type_column ?? false
   // Initial values for the provider's per-provider billing rate. `mode` mirrors the existing
   // "default vs custom" UX used for `provider_cut_percent` — when the provider has no override
   // we leave the input empty and treat them as "inheriting the clinic's rate". When an admin
   // ticks "Custom rate" the input is bound to the percentage value (5 -> 0.05 on save).
-  const initialInvoiceRate = providersForUser.length > 0 ? providersForUser[0].invoice_rate ?? null : null
+  const initialInvoiceRate = providerRecord?.invoice_rate ?? null
   const initialInvoiceRateMode: 'clinic' | 'custom' = initialInvoiceRate != null ? 'custom' : 'clinic'
   const initialInvoiceRatePctStr = initialInvoiceRate != null
     ? (Math.round(initialInvoiceRate * 10000) / 100).toFixed(2)
@@ -2201,7 +2059,7 @@ function UserFormModal({
     }
   }
   const initialName = parseFullName(user?.full_name || '')
-  const initialNpi = user?.role === 'provider' && providersForUser.length > 0 ? (providersForUser[0].npi ?? '') : ''
+  const initialNpi = providerRecord?.npi ?? ''
   const [formData, setFormData] = useState({
     email: user?.email || '',
     first_name: initialName.first_name,
@@ -2272,6 +2130,7 @@ function UserFormModal({
   }
 
   const isProvider = formData.role === 'provider'
+  const lockedForAdmin = variant !== 'super_admin' && !!user
   // A role that the form doesn't offer (e.g. a view-only role) still shows correctly when editing.
   const roleOptions: UserRole[] = ['admin', 'billing_staff', 'provider', 'office_staff']
   if (user && !roleOptions.includes(user.role)) roleOptions.unshift(user.role)
@@ -2295,7 +2154,12 @@ function UserFormModal({
       }
     >
       <form id="user-form" onSubmit={handleSubmit} className="grid grid-cols-2 gap-x-3.5 gap-y-3.5">
-        <Field label="Email address" htmlFor="user-email" className="col-span-2">
+        <Field
+          label="Email address"
+          htmlFor="user-email"
+          className="col-span-2"
+          hint={lockedForAdmin ? 'Only a super admin can change the email address or role.' : undefined}
+        >
           <input
             id="user-email"
             type="email"
@@ -2304,6 +2168,7 @@ function UserFormModal({
             placeholder="name@clinic.com"
             className={inputClass}
             autoFocus={!user}
+            disabled={lockedForAdmin}
           />
         </Field>
         <Field label="First name" htmlFor="user-first">
@@ -2330,6 +2195,7 @@ function UserFormModal({
             value={formData.role}
             onChange={(e) => setFormData({ ...formData, role: e.target.value as UserRole })}
             className={cn(inputClass, 'cursor-pointer')}
+            disabled={lockedForAdmin}
           >
             {roleOptions.map((r) => (
               <option key={r} value={r}>
