@@ -64,6 +64,10 @@ request it reads the person's role and clinics from the database, so a change ap
   clinics they work at. Role, email, color and a provider's level, cut and rate are the super
   admin's. Nobody changes their own role.
 - `GET /api/me/access` tells the screens what the signed-in person may do.
+- `server/test/roles.test.ts` writes the rules out again as a grid of roles and areas, and calls
+  every route as one person of each role: allowed people get a real answer, refused people get "no
+  access" and change nothing. Changing a rule means changing it in the grid too, and a new route
+  fails the tests until the grid file says who may use it.
 
 ## Server settings
 

@@ -15,6 +15,8 @@ export type AppOptions = {
   mailer?: Mailer
   /** Replaces the clock for lockouts, codes, tokens and invite links, so tests can move time forward. */
   now?: () => number
+  /** Told of every route as it is added, so the access tests can check that none is left untested. */
+  onRoute?: (route: { method: string; url: string }) => void
 }
 
 /** Builds the server without listening, so tests can use it directly. */
@@ -31,6 +33,12 @@ export async function buildApp(config: Config, options: AppOptions = {}): Promis
     bodyLimit: 1024 * 1024,
     trustProxy: config.TRUST_PROXY,
   })
+  const { onRoute } = options
+  if (onRoute) {
+    app.addHook('onRoute', (route) => {
+      for (const method of [route.method].flat()) onRoute({ method, url: route.url })
+    })
+  }
 
   app.setErrorHandler<FastifyError>((err, request, reply) => {
     const status = err.statusCode ?? 500
